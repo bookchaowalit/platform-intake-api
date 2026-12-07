@@ -6,13 +6,13 @@ Standard: ADR-0004 — TDD + SDD (architecture-docs, `docs/architecture/decision
 
 | Field | Value |
 |---|---|
-| Spec ID / version | SPEC-003 / 1.0 |
+| Spec ID / version | SPEC-003 / 1.1 |
 | Status | approved — owner chose "Agent API/MCP first" on 2026-11-10 after the X serving audit |
 | Repository / path | bookchaowalit/platform-intake-api / `specs/003-x-intel-read/spec.md` |
 | Owner (maker) | Claude Code (x-serving session, 2026-11-10) |
 | Reviewer (checker) | Codex Stop-hook review |
 | Requirement links | X serving audit 2026-11-10 gap 6: no API/MCP path to the X data; knowledge hub has none |
-| Created / approved | 2026-11-10 / 2026-11-10 |
+| Created / approved | 2026-11-10 / 2026-11-10; 1.1 (watchlist and query plan reads) 2026-12-08 |
 
 ## 1. Problem and intent
 
@@ -28,7 +28,7 @@ Standard: ADR-0004 — TDD + SDD (architecture-docs, `docs/architecture/decision
 
 | In scope | Out of scope |
 |---|---|
-| `GET /v1/x-intel/{status,signals,domains,claims,analyses,digests}`; client-denylist screening; workspace pin; MCP tools `intake.x-intel.*` | Writes (the bots write through the lakehouse inbox); the R2 raw lake; the watchlist/query-plan config (bot state, not insight) |
+| `GET /v1/x-intel/{status,signals,domains,claims,analyses,digests,watchlist,query-plan}`; client-denylist screening; workspace pin; MCP tools `intake.x-intel.*` | Writes (the bots write through the lakehouse inbox, watchlist and plan edits included); the R2 raw lake; the plan's run state (`last_since_id`) |
 
 ## 3. Behaviour
 
@@ -47,10 +47,16 @@ Standard: ADR-0004 — TDD + SDD (architecture-docs, `docs/architecture/decision
   `analyses` (week, default the newest) from `x_analyses`; `digests` (limit ≤ 50, screened like the rest: the error
   text can name a client) from `digest_log` (ids, status,
   counts, cost; never message text); `status` = newest signal, signals last 24 h, open claims, newest digest and
-  analysis week; `freshness` = the newest timestamp per dataset with no time window (the data-sources probe).
+  analysis week; `freshness` = the newest timestamp per dataset with no time window (the data-sources probe);
+  `watchlist` (requesting_chief, type, tag exact; q in value or purpose; limit 1–1000 default 500) from
+  `x_watchlist` joined to `watchlist_row_map`, in Sheet row order (`sheet_row`, unnumbered rows last);
+  `query-plan` (status exact, q in query, limit 1–1000 default 500) from `x_query_plan` by `query_id`, without
+  `last_since_id`. Since 1.1 (2026-12-08): the intake `/v1/x-watchlist` and `/v1/x-query-plan` tables are no
+  longer written (the bots moved to the lakehouse on 2026-11-16), so these two reads replace them for the owner's apps.
   Text fields are cut to 1,000 characters. Post text is untrusted user content: returned as data.
 - **X5 Bad input → 422**, never a 500 (dates not ISO 8601, unknown enum values, out-of-range numbers).
-- **X6 Read-only all the way down.** The role `x_intel_reader` has SELECT on those six relations only,
+- **X6 Read-only all the way down.** The role `x_intel_reader` has SELECT on those relations only (six since 1.0;
+  `x_watchlist`, `watchlist_row_map` and `x_query_plan` since 1.1, runbook `docs/x-intel-grants.md`),
   `default_transaction_read_only = on` and `statement_timeout = 8s`; the API opens its own short connection per request.
 
 ## 4. Tests

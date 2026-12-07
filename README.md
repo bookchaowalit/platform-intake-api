@@ -31,10 +31,12 @@ The X feed (source `x-feed`, pushed by the Grok Bot collector) adds batch and se
 and the lake export rows and mark. Contract: [docs/x-feed-ingest.md](docs/x-feed-ingest.md);
 change record: [specs/002-x-feed](specs/002-x-feed/spec.md).
 
-`/v1/x-intel/` (`src/solo_intake/x_intel.py`, read-only): status, signals, domains, claims, analyses and digests
-from the X lakehouse marts (data-lake-pipelines `x_lakehouse`, Supabase schema `x_intel`) for the owner's AIs,
+`/v1/x-intel/` (`src/solo_intake/x_intel.py`, read-only): status, signals, domains, claims, analyses, digests, and
+the collector's watchlist and query plan from the X lakehouse marts (data-lake-pipelines `x_lakehouse`, Supabase schema `x_intel`) for the owner's AIs,
 through the read-only role `x_intel_reader`; rows naming a client are withheld. MCP tools `intake.x-intel.*`.
-Change record: [specs/003-x-intel-read](specs/003-x-intel-read/spec.md).
+Change record: [specs/003-x-intel-read](specs/003-x-intel-read/spec.md); grants for the reader role:
+[docs/x-intel-grants.md](docs/x-intel-grants.md). The bots stopped writing `/v1/x-watchlist` and
+`/v1/x-query-plan` on 2026-11-16; read the collector config from `/v1/x-intel/watchlist` and `/v1/x-intel/query-plan`.
 
 ## Develop and operate
 

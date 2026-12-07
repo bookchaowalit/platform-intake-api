@@ -7,6 +7,11 @@
     GET /v1/x-intel/analyses   one report week of the weekly analyses (default the newest)
     GET /v1/x-intel/digests    the Telegram digest log (ids, status, counts, cost; never message text)
     GET /v1/x-intel/freshness  newest timestamp per dataset, no window (the data-sources freshness probe)
+    GET /v1/x-intel/watchlist  the X collector's watchlist (chief, type, value, purpose, tag), read-only
+    GET /v1/x-intel/query-plan the X collector's query plan (queries, status, yield), read-only
+
+The watchlist and query plan are the collector's config. Chief Data edits them through
+``x_intel.ingest('x_watchlist' | 'x_query_plan', ...)``; this API only reads them.
 
 The data is the owner's, not per workspace: callers need ``intake.x-post:read`` and the pinned workspace
 (``INTAKE_X_INTEL_WORKSPACE``). Reads go through a read-only role (``INTAKE_X_INTEL_DB_URL``) and every row naming a
@@ -96,6 +101,36 @@ DIGEST_COLS = (
     "cost_usd",
     "error",
     "updated_at",
+)
+WATCH_COLS = (
+    "requesting_chief",
+    "type",
+    "value",
+    "purpose",
+    "added_date",
+    "last_used",
+    "tag",
+)
+QUERY_COLS = (
+    "query_id",
+    "query",
+    "requesting_chiefs",
+    "tags",
+    "priority",
+    "status",
+    "query_type",
+    "lang_filter",
+    "run_slot",
+    "endpoint",
+    "last_run_at",
+    "runs",
+    "calls_total",
+    "posts_total",
+    "new_posts_last",
+    "avg_yield",
+)
+CONFIG_LIMIT = (
+    1000  # the watchlist and the plan are a few hundred rows; one page holds them all
 )
 ALERTS = {
     "any": "alert_tier IS NOT NULL AND alert_tier <> 'none'",
@@ -427,6 +462,64 @@ def register(ctx: Context, environ: Mapping[str, str] | None = None) -> None:
                 conn,
                 f"SELECT {', '.join(DIGEST_COLS)} FROM {S}.digest_log ORDER BY window_end DESC, digest_id",
                 [],
+                settings.denylist,
+                limit,
+            )
+        return out(items, held, scan_capped=capped)
+
+    @ctx.app.get("/v1/x-intel/watchlist", tags=["x-intel"])
+    def watchlist(request: HttpRequest, caller: Caller) -> dict[str, Any]:
+        """The collector's watchlist in the Sheet's row order (``sheet_row``; unnumbered rows last)."""
+        q = request.query_params
+        limit = _int(q, "limit", 500, 1, CONFIG_LIMIT)
+        clauses: list[str] = []
+        params: list[Any] = []
+        for name in ("requesting_chief", "type", "tag"):
+            value = _text(q, name, 120)
+            if value:
+                clauses.append(f"w.{name} = %s")
+                params.append(value)
+        text = _text(q, "q")
+        if text:
+            clauses.append("(w.value ILIKE %s OR w.purpose ILIKE %s)")
+            params += [_like(text), _like(text)]
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        cols = ", ".join(f"w.{c}" for c in WATCH_COLS)
+        with reader(caller) as conn:
+            items, held, capped = _scan(
+                conn,
+                # nosemgrep: python.django.security.injection.tainted-sql-string.tainted-sql-string -- clauses are fixed strings; values are %s parameters
+                f"SELECT {cols}, m.row_no AS sheet_row FROM {S}.x_watchlist w"
+                f" LEFT JOIN {S}.watchlist_row_map m USING (requesting_chief, type, value) {where}"
+                " ORDER BY m.row_no NULLS LAST, w.requesting_chief, w.type, w.value",
+                params,
+                settings.denylist,
+                limit,
+            )
+        return out(items, held, scan_capped=capped)
+
+    @ctx.app.get("/v1/x-intel/query-plan", tags=["x-intel"])
+    def query_plan(request: HttpRequest, caller: Caller) -> dict[str, Any]:
+        """The collector's query plan by ``query_id`` (``last_since_id`` is run state and left out)."""
+        q = request.query_params
+        limit = _int(q, "limit", 500, 1, CONFIG_LIMIT)
+        clauses: list[str] = []
+        params: list[Any] = []
+        state = _text(q, "status", 40)
+        if state:
+            clauses.append("status = %s")
+            params.append(state)
+        text = _text(q, "q")
+        if text:
+            clauses.append("query ILIKE %s")
+            params.append(_like(text))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with reader(caller) as conn:
+            items, held, capped = _scan(
+                conn,
+                # nosemgrep: python.django.security.injection.tainted-sql-string.tainted-sql-string -- clauses are fixed strings; values are %s parameters
+                f"SELECT {', '.join(QUERY_COLS)} FROM {S}.x_query_plan {where} ORDER BY query_id",
+                params,
                 settings.denylist,
                 limit,
             )

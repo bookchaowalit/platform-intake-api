@@ -13,7 +13,7 @@ from cellkit.mcp import Extension, Strict
 from pydantic import Field
 
 from solo_intake.x_feed import SEARCH_LIMIT
-from solo_intake.x_intel import MAX_LIMIT
+from solo_intake.x_intel import CONFIG_LIMIT, MAX_LIMIT
 
 
 class SearchArgs(Strict):
@@ -105,6 +105,30 @@ class IntelDigestsArgs(Strict):
     limit: int = Field(default=10, ge=1, le=50)
 
 
+class IntelWatchlistArgs(Strict):
+    requesting_chief: str | None = Field(
+        default=None, max_length=120, description="exact requesting chief"
+    )
+    type: str | None = Field(
+        default=None, max_length=120, description="account, keyword, hashtag or list"
+    )
+    tag: str | None = Field(default=None, max_length=120, description="exact tag")
+    q: str | None = Field(
+        default=None, max_length=200, description="text the value or purpose contains"
+    )
+    limit: int = Field(default=500, ge=1, le=CONFIG_LIMIT)
+
+
+class IntelQueryPlanArgs(Strict):
+    status: str | None = Field(
+        default=None, max_length=40, description="exact status, e.g. active"
+    )
+    q: str | None = Field(
+        default=None, max_length=200, description="text the query contains"
+    )
+    limit: int = Field(default=500, ge=1, le=CONFIG_LIMIT)
+
+
 class NoArgs(Strict):
     pass
 
@@ -168,6 +192,18 @@ def register_mcp(ext: Extension) -> None:
             IntelDigestsArgs,
             "The Telegram X digest log: ids, status, signal counts and cost.",
             "digests",
+        ),
+        (
+            "watchlist",
+            IntelWatchlistArgs,
+            "The X collector's watchlist: accounts, keywords, hashtags and lists each chief follows.",
+            "watchlist",
+        ),
+        (
+            "query-plan",
+            IntelQueryPlanArgs,
+            "The X collector's query plan: each search, its status, last run and yield.",
+            "query-plan",
         ),
         (
             "status",
