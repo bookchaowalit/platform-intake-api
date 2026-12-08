@@ -1,5 +1,5 @@
 """The X intel read API (SPEC-003) against the throwaway cluster: a fake ``x_intel`` schema with the six relations
-the API reads, a read-only ``x_intel_reader`` role granted exactly as in production, and the fake platform.
+the API reads (plus the collector's watchlist and query plan), a read-only ``x_intel_reader`` role granted exactly as in production, and the fake platform.
 Every row is clearly fake test data."""
 
 import uuid
@@ -35,12 +35,21 @@ CREATE TABLE x_intel.x_analyses (report_week text, analysis text, rank bigint, i
 CREATE TABLE x_intel.digest_log (digest_id text, kind text, window_start timestamptz, window_end timestamptz,
   status text, signals int, sent_messages int, cost_usd numeric, error text, updated_at timestamptz,
   tokens_in int, tokens_out int);
+CREATE TABLE x_intel.x_watchlist (requesting_chief text, type text, value text, purpose text, added_date date,
+  last_used date, tag text, PRIMARY KEY (requesting_chief, type, value));
+CREATE TABLE x_intel.watchlist_row_map (requesting_chief text, type text, value text, row_no int);
+CREATE TABLE x_intel.x_query_plan (query_id text PRIMARY KEY, query text, requesting_chiefs text, tags text,
+  watchlist_rows text, priority text, last_since_id text, last_run_at timestamptz, runs int, calls_total int,
+  posts_total int, new_posts_last int, avg_yield double precision, status text, calls_last_run int, yield_last6 text,
+  query_type text, lang_filter text, result_cap text, author_caps text, run_slot text, endpoint text, plan_ref text,
+  max_pages text);
 CREATE TABLE x_intel.secret_stuff (x text);
 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{READER}') THEN
   CREATE ROLE {READER} LOGIN; END IF; END $$;
 GRANT USAGE ON SCHEMA x_intel TO {READER};
 GRANT SELECT ON x_intel.mart_x_signal_priority, x_intel.mart_x_domain_hourly, x_intel.mart_claims_queue,
   x_intel.claims, x_intel.x_analyses, x_intel.digest_log TO {READER};
+GRANT SELECT ON x_intel.x_watchlist, x_intel.watchlist_row_map, x_intel.x_query_plan TO {READER};
 """
 
 
@@ -115,6 +124,24 @@ def lake(harness):
             " VALUES ('midday:2026-11-10', 'midday', now(), 'sent', 189, 0.0012, now()),"
             " ('morning:2026-11-10', 'morning', now() - interval '8 hour', 'sent', 522, 0.0011, now()),"
             " ('daily:2026-11-09', 'daily', now() - interval '20 hour', 'sent', 792, 0.0012, now())"
+        )
+        conn.execute(
+            "INSERT INTO x_intel.x_watchlist VALUES"
+            " ('Chief Data', 'account', 'test_news', 'TEST breaking news', '2026-11-01', '2026-12-07', 'news'),"
+            " ('Chief Data', 'keyword', 'TEST ai agents', 'TEST trend', '2026-11-02', null, 'ai'),"
+            " ('Chief Sales', 'account', 'test_globex', 'TEST client watch', '2026-11-03', null, 'client'),"
+            " ('Chief Sales', 'hashtag', '#testdeals', 'TEST deals', '2026-11-04', null, 'sales')"
+        )
+        conn.execute(
+            "INSERT INTO x_intel.watchlist_row_map VALUES ('Chief Data', 'keyword', 'TEST ai agents', 2),"
+            " ('Chief Data', 'account', 'test_news', 3), ('Chief Sales', 'account', 'test_globex', 4)"
+        )
+        conn.execute(
+            "INSERT INTO x_intel.x_query_plan (query_id, query, requesting_chiefs, priority, last_since_id, status,"
+            " runs, avg_yield, last_run_at) VALUES"
+            " ('Q2', 'TEST ai agents lang:th', 'Chief Data', '1', '1999', 'active', 4, 2.5, now()),"
+            " ('Q1', 'TEST news from:test_news', 'Chief Data', '2', '1888', 'paused', 1, 0.5, null),"
+            " ('Q3', 'TEST acme corp pricing', 'Chief Sales', '3', null, 'active', 0, null, null)"
         )
     return f"host={harness.cluster.socket_dir} port={PORT} user={READER} dbname={harness.cluster.names.database}"
 
@@ -297,6 +324,70 @@ def test_x4_digests_and_status(api, owner_x):
     assert status["latest_analysis_week"] == "2026-W45"
 
 
+def test_watchlist_in_sheet_order_screened_and_filtered(api, owner_x):
+    body = get(api, owner_x, "watchlist").json()
+    assert [w["value"] for w in body["items"]] == [
+        "TEST ai agents",
+        "test_news",
+        "#testdeals",  # no row number yet: last
+    ]
+    assert body["withheld"] == 1  # the Globex row
+    assert body["items"][0] == {
+        "requesting_chief": "Chief Data",
+        "type": "keyword",
+        "value": "TEST ai agents",
+        "purpose": "TEST trend",
+        "added_date": "2026-11-02",
+        "last_used": None,
+        "tag": "ai",
+        "sheet_row": 2,
+    }
+    chief = get(api, owner_x, "watchlist", requesting_chief="Chief Sales").json()
+    assert [w["value"] for w in chief["items"]] == ["#testdeals"]
+    assert [
+        w["value"]
+        for w in get(api, owner_x, "watchlist", type="account").json()["items"]
+    ] == ["test_news"]
+    assert [
+        w["value"] for w in get(api, owner_x, "watchlist", tag="ai").json()["items"]
+    ] == ["TEST ai agents"]
+    assert [
+        w["value"] for w in get(api, owner_x, "watchlist", q="breaking").json()["items"]
+    ] == ["test_news"]
+
+
+def test_query_plan_by_id_screened_without_run_state(api, owner_x):
+    body = get(api, owner_x, "query-plan").json()
+    assert [r["query_id"] for r in body["items"]] == ["Q1", "Q2"]
+    assert body["withheld"] == 1  # Q3 names Acme Corp
+    assert "last_since_id" not in body["items"][0]
+    assert body["items"][1]["avg_yield"] == 2.5
+    assert [
+        r["query_id"]
+        for r in get(api, owner_x, "query-plan", status="active").json()["items"]
+    ] == ["Q2"]
+    assert [
+        r["query_id"]
+        for r in get(api, owner_x, "query-plan", q="lang:th").json()["items"]
+    ] == ["Q2"]
+
+
+def test_config_reads_need_the_scope_and_the_workspace(api, harness, platform):
+    for path in ("watchlist", "query-plan"):
+        assert (
+            get(
+                api, mint(harness, platform, OWNER_WS, {"intake.x-watch:read"}), path
+            ).status_code
+            == 403
+        )
+        assert (
+            get(
+                api, mint(harness, platform, uuid.uuid4(), {"intake.x-post:read"}), path
+            ).status_code
+            == 404
+        )
+
+
 # X5 ---------------------------------------------------------------------------------------------------
 
 
@@ -313,6 +404,10 @@ def test_x4_digests_and_status(api, owner_x):
         ("domains", {"days": "31"}),
         ("claims", {"state": "maybe"}),
         ("digests", {"limit": "abc"}),
+        ("watchlist", {"limit": "1001"}),
+        ("watchlist", {"tag": "x" * 121}),
+        ("query-plan", {"limit": "0"}),
+        ("query-plan", {"status": "x" * 41}),
     ],
 )
 def test_x5_bad_input_is_422(api, owner_x, path, params):
@@ -361,7 +456,16 @@ def test_mcp_x_intel_tools_read_through_the_api(api, harness, owner_x):
     names = {t.name for t in asyncio.run(server.list_tools())}
     expected = {
         f"intake.x-intel.{n}"
-        for n in ("signals", "domains", "claims", "analyses", "digests", "status")
+        for n in (
+            "signals",
+            "domains",
+            "claims",
+            "analyses",
+            "digests",
+            "status",
+            "watchlist",
+            "query-plan",
+        )
     }
     assert expected <= names
     urgent = str(
@@ -372,6 +476,9 @@ def test_mcp_x_intel_tools_read_through_the_api(api, harness, owner_x):
     assert "midday:2026-11-10" in str(
         asyncio.run(server.call_tool("intake.x-intel.status", {}))
     )
+    plan = str(asyncio.run(server.call_tool("intake.x-intel.query-plan", {})))
+    assert "Q2" in plan
+    assert "acme" not in plan.casefold()
     with pytest.raises(ToolFailed):
         asyncio.run(server.call_tool("intake.x-intel.signals", {"alert": "loud"}))
     with pytest.raises(ToolFailed):
